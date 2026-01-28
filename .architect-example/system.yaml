@@ -1,0 +1,113 @@
+project:
+  name: Clarity
+  description: Personal intelligence platform
+
+layers:
+  - api
+  - service
+  - data
+  - worker
+  - connector
+
+domains:
+  relationships:
+    description: Track and surface relationship insights
+    components:
+      relationship_graph:
+        description: Core data structure for contact relationships
+        layer: data
+        files:
+          - src/graph/**
+        exports:
+          - ContactNode
+          - RelationshipEdge
+          - GraphStore
+
+      insight_engine:
+        description: Generates suggestions from graph analysis
+        layer: service
+        files:
+          - src/services/insights/**
+        depends_on:
+          - relationship_graph
+
+      interaction_tracker:
+        description: Ingests events and updates graph weights
+        layer: service
+        files:
+          - src/services/tracker/**
+        depends_on:
+          - relationship_graph
+
+      relationship_api:
+        description: REST endpoints for relationship data
+        layer: api
+        files:
+          - src/api/relationships.ts
+        depends_on:
+          - insight_engine
+
+  ingestion:
+    description: Pull data from external sources
+    components:
+      slack_connector:
+        description: Syncs Slack messages and channels
+        layer: connector
+        files:
+          - src/connectors/slack/**
+
+      gmail_connector:
+        description: Syncs Gmail threads and contacts
+        layer: connector
+        files:
+          - src/connectors/gmail/**
+
+      calendar_sync:
+        description: Syncs calendar events
+        layer: connector
+        files:
+          - src/connectors/calendar/**
+
+      sync_worker:
+        description: Background job for data synchronization
+        layer: worker
+        files:
+          - src/workers/sync/**
+        depends_on:
+          - slack_connector
+          - gmail_connector
+          - calendar_sync
+
+  auth:
+    description: Authentication and authorization
+    components:
+      auth_service:
+        description: Handles login, sessions, tokens
+        layer: service
+        files:
+          - src/services/auth/**
+
+      auth_api:
+        description: Auth endpoints
+        layer: api
+        files:
+          - src/api/auth.ts
+        depends_on:
+          - auth_service
+
+      session_store:
+        description: Session persistence
+        layer: data
+        files:
+          - src/data/sessions/**
+
+flows:
+  slack_to_insight:
+    name: Slack Message → Relationship Insight
+    description: How a Slack message becomes a relationship update
+    steps:
+      - ingestion/slack_connector
+      - ingestion/sync_worker
+      - relationships/interaction_tracker
+      - relationships/relationship_graph
+      - relationships/insight_engine
