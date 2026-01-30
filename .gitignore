@@ -25,3 +25,5 @@ Thumbs.db
 # Temporary files
 *.log
 /tmp/
+node_modules/
+ai-proxy/

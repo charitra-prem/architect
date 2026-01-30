@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/chati/architect/internal/claude"
 	"github.com/chati/architect/internal/index"
 	"github.com/chati/architect/internal/ipc"
 	"github.com/chati/architect/internal/model"
@@ -19,10 +20,11 @@ type Daemon struct {
 	rootDir string
 	pidFile string
 
-	state   *state.Store
-	watcher *Watcher
-	ipc     *ipc.Server
-	events  chan Event
+	state    *state.Store
+	watcher  *Watcher
+	ipc      *ipc.Server
+	analyzer *claude.Analyzer
+	events   chan Event
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -44,12 +46,13 @@ func New(rootDir string) (*Daemon, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Daemon{
-		rootDir: rootDir,
-		pidFile: filepath.Join(architectDir, "daemon.pid"),
-		state:   state.NewStore(rootDir),
-		events:  make(chan Event, 100),
-		ctx:     ctx,
-		cancel:  cancel,
+		rootDir:  rootDir,
+		pidFile:  filepath.Join(architectDir, "daemon.pid"),
+		state:    state.NewStore(rootDir),
+		analyzer: claude.NewAnalyzer(rootDir),
+		events:   make(chan Event, 100),
+		ctx:      ctx,
+		cancel:   cancel,
 	}, nil
 }
 
@@ -108,6 +111,11 @@ func (d *Daemon) Start() error {
 		return fmt.Errorf("failed to create IPC server: %w", err)
 	}
 	d.ipc = ipcServer
+
+	// Set analysis trigger callback
+	d.ipc.SetAnalysisTrigger(func(force bool) {
+		d.TriggerAnalysis(force)
+	})
 
 	if err := d.ipc.Start(); err != nil {
 		return fmt.Errorf("failed to start IPC server: %w", err)
@@ -176,6 +184,11 @@ func (d *Daemon) handleEvent(event Event) {
 			log.Printf("Error updating diff: %v", err)
 		}
 
+		// Invalidate analysis if diff changed
+		if d.state.IsAnalysisStale() {
+			d.state.InvalidateAnalysis()
+		}
+
 		// Broadcast to connected clients
 		if d.ipc != nil {
 			d.ipc.BroadcastFileChanged(data.Path)
@@ -190,10 +203,53 @@ func (d *Daemon) handleEvent(event Event) {
 			log.Printf("Error updating diff: %v", err)
 		}
 
+		// Invalidate analysis
+		d.state.InvalidateAnalysis()
+
 	case EventShutdown:
 		log.Println("Shutdown event received")
 		d.cancel()
 	}
+}
+
+// TriggerAnalysis triggers diff analysis in the background
+func (d *Daemon) TriggerAnalysis(forceRefresh bool) {
+	if d.state.IsAnalysisLoading() {
+		log.Println("Analysis already in progress")
+		return
+	}
+
+	diff := d.state.GetDiff()
+	if diff == nil || len(diff.Changes) == 0 {
+		log.Println("No diff to analyze")
+		return
+	}
+
+	d.state.SetAnalysisLoading(true)
+
+	go func() {
+		defer d.state.SetAnalysisLoading(false)
+
+		log.Println("Starting diff analysis...")
+		analysis, err := d.analyzer.AnalyzeDiff(d.ctx, diff, d.state.GetSystem(), forceRefresh)
+		if err != nil {
+			log.Printf("Analysis failed: %v", err)
+			return
+		}
+
+		d.state.SetAnalysis(analysis)
+		log.Printf("Analysis complete: %d domains analyzed", len(analysis.DomainAnalyses))
+
+		// Broadcast analysis update
+		if d.ipc != nil {
+			d.ipc.BroadcastAnalysisUpdated()
+		}
+	}()
+}
+
+// GetAnalyzer returns the analyzer instance
+func (d *Daemon) GetAnalyzer() *claude.Analyzer {
+	return d.analyzer
 }
 
 func (d *Daemon) isRunning() bool {

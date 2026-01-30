@@ -13,13 +13,13 @@ import (
 
 // Index represents the generated index mapping files to components
 type Index struct {
-	Version     int                     `json:"version"`
-	GeneratedAt string                  `json:"generated_at"`
-	Files       map[string]FileInfo     `json:"files"`
+	Version     int                      `json:"version"`
+	GeneratedAt string                   `json:"generated_at"`
+	Files       map[string]FileInfo      `json:"files"`
 	Components  map[string]ComponentInfo `json:"components"`
-	Domains     map[string]DomainInfo   `json:"domains"`
-	Uncovered   []string                `json:"uncovered"`
-	Stats       Stats                   `json:"stats"`
+	Domains     map[string]DomainInfo    `json:"domains"`
+	Uncovered   []string                 `json:"uncovered"`
+	Stats       Stats                    `json:"stats"`
 }
 
 // FileInfo contains information about a single file
@@ -44,8 +44,8 @@ type DomainInfo struct {
 
 // Stats contains statistics about the index
 type Stats struct {
-	TotalFiles     int     `json:"total_files"`
-	CoveredFiles   int     `json:"covered_files"`
+	TotalFiles      int     `json:"total_files"`
+	CoveredFiles    int     `json:"covered_files"`
 	CoveragePercent float64 `json:"coverage_percent"`
 }
 
@@ -223,20 +223,20 @@ func (e *Engine) scanFiles() ([]string, error) {
 	// Include source files and important config/build files
 	includeExts := map[string]bool{
 		// Source code
-		".rs":   true,
-		".ts":   true,
-		".tsx":  true,
-		".js":   true,
-		".jsx":  true,
-		".go":   true,
-		".py":   true,
-		".c":    true,
-		".cpp":  true,
-		".h":    true,
-		".hpp":  true,
+		".rs":    true,
+		".ts":    true,
+		".tsx":   true,
+		".js":    true,
+		".jsx":   true,
+		".go":    true,
+		".py":    true,
+		".c":     true,
+		".cpp":   true,
+		".h":     true,
+		".hpp":   true,
 		".swift": true,
-		".kt":   true,
-		".java": true,
+		".kt":    true,
+		".java":  true,
 		// Config/build files
 		".toml": true,
 		".json": true,
@@ -258,6 +258,17 @@ func (e *Engine) scanFiles() ([]string, error) {
 		"__pycache__":   true,
 		".pytest_cache": true,
 		"vendor":        true,
+		".venv":         true,
+		"venv":          true,
+		".virtualenv":   true,
+		"sidecars":      true,
+		".idea":         true,
+		".vscode":       true,
+		".cache":        true,
+		"out":           true,
+		".output":       true,
+		".nuxt":         true,
+		".svelte-kit":   true,
 	}
 
 	err := filepath.Walk(e.rootDir, func(path string, info os.FileInfo, err error) error {
@@ -309,7 +320,11 @@ func (i *Index) Save(path string) error {
 }
 
 // LoadIndex reads an index from a JSON file
-func LoadIndex(path string) (*Index, error) {
+// rootPath should be the project root directory
+func LoadIndex(rootPath string) (*Index, error) {
+	// Build path to index.json
+	path := filepath.Join(rootPath, ".architect", "index.json")
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read index: %w", err)

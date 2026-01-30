@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/chati/architect/internal/claude"
 	"github.com/chati/architect/internal/git"
 	"github.com/chati/architect/internal/index"
 	"github.com/chati/architect/internal/model"
@@ -87,6 +88,64 @@ func (c *Client) GetState() (*model.System, *index.Index, *git.DiffResult, error
 	}
 
 	return stateResult.System, stateResult.Index, stateResult.Diff, nil
+}
+
+// AnalysisResult holds the analysis state from the daemon
+type AnalysisResult struct {
+	Analysis *claude.DiffAnalysis `json:"analysis"`
+	Loading  bool                 `json:"loading"`
+	Stale    bool                 `json:"stale"`
+}
+
+// GetAnalysis gets the current analysis state
+func (c *Client) GetAnalysis() (*AnalysisResult, error) {
+	req := protocol.Request{
+		JSONRPC: "2.0",
+		ID:      c.nextRequestID(),
+		Method:  "getAnalysis",
+	}
+
+	resp, err := c.sendRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.Error != nil {
+		return nil, fmt.Errorf("server error: %s", resp.Error.Message)
+	}
+
+	// Parse result
+	resultBytes, err := json.Marshal(resp.Result)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal result: %w", err)
+	}
+
+	var result AnalysisResult
+	if err := json.Unmarshal(resultBytes, &result); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal result: %w", err)
+	}
+
+	return &result, nil
+}
+
+// TriggerAnalysis requests the daemon to run analysis
+func (c *Client) TriggerAnalysis() error {
+	req := protocol.Request{
+		JSONRPC: "2.0",
+		ID:      c.nextRequestID(),
+		Method:  "triggerAnalysis",
+	}
+
+	resp, err := c.sendRequest(req)
+	if err != nil {
+		return err
+	}
+
+	if resp.Error != nil {
+		return fmt.Errorf("server error: %s", resp.Error.Message)
+	}
+
+	return nil
 }
 
 // Subscribe subscribes to events from the daemon

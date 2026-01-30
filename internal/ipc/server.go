@@ -13,6 +13,9 @@ import (
 	"github.com/chati/architect/pkg/protocol"
 )
 
+// AnalysisTriggerFunc is called when a client requests analysis
+type AnalysisTriggerFunc func(force bool)
+
 // Server is the IPC server
 type Server struct {
 	socketPath string
@@ -21,6 +24,8 @@ type Server struct {
 
 	mu      sync.RWMutex
 	clients map[net.Conn]*ConnectedClient
+
+	analysisTrigger AnalysisTriggerFunc
 
 	stopCh chan struct{}
 }
@@ -157,6 +162,10 @@ func (s *Server) handleMessage(client *ConnectedClient, data []byte) {
 		s.handleGetState(client, req)
 	case "getDiff":
 		s.handleGetDiff(client, req)
+	case "getAnalysis":
+		s.handleGetAnalysis(client, req)
+	case "triggerAnalysis":
+		s.handleTriggerAnalysis(client, req)
 	case "subscribe":
 		s.handleSubscribe(client, req)
 	case "ping":
@@ -257,6 +266,66 @@ func (s *Server) sendError(client *ConnectedClient, id interface{}, code int, me
 
 	data = append(data, '\n')
 	client.conn.Write(data)
+}
+
+func (s *Server) handleGetAnalysis(client *ConnectedClient, req protocol.Request) {
+	analysis := s.state.GetAnalysis()
+	isLoading := s.state.IsAnalysisLoading()
+	isStale := s.state.IsAnalysisStale()
+
+	result := map[string]interface{}{
+		"analysis":  analysis,
+		"loading":   isLoading,
+		"stale":     isStale,
+	}
+
+	s.sendResponse(client, req.ID, result)
+}
+
+func (s *Server) handleTriggerAnalysis(client *ConnectedClient, req protocol.Request) {
+	if s.analysisTrigger != nil {
+		// Trigger analysis in background
+		go s.analysisTrigger(true)
+		s.sendResponse(client, req.ID, map[string]interface{}{
+			"triggered": true,
+		})
+	} else {
+		s.sendResponse(client, req.ID, map[string]interface{}{
+			"triggered": false,
+			"error":     "analysis trigger not configured",
+		})
+	}
+}
+
+// SetAnalysisTrigger sets the function to call when analysis is requested
+func (s *Server) SetAnalysisTrigger(fn AnalysisTriggerFunc) {
+	s.analysisTrigger = fn
+}
+
+// BroadcastAnalysisUpdated sends an analysis updated notification to subscribed clients
+func (s *Server) BroadcastAnalysisUpdated() {
+	notification := protocol.Notification{
+		JSONRPC: "2.0",
+		Method:  "analysisUpdated",
+		Params:  map[string]interface{}{},
+	}
+
+	data, err := json.Marshal(notification)
+	if err != nil {
+		log.Printf("Failed to marshal notification: %v", err)
+		return
+	}
+
+	data = append(data, '\n')
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, client := range s.clients {
+		if client.subscriptions["analysisUpdated"] {
+			client.conn.Write(data)
+		}
+	}
 }
 
 // BroadcastFileChanged sends a file changed notification to subscribed clients

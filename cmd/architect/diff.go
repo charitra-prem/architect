@@ -56,16 +56,14 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf(".architect/ directory not found. Run 'architect init' first")
 	}
 
-	// Load system.yaml
-	systemPath := filepath.Join(architectDir, "system.yaml")
-	sys, err := model.LoadSystem(systemPath)
+	// Load system.yaml (pass root path, not file path)
+	sys, err := model.LoadSystem(cwd)
 	if err != nil {
 		return fmt.Errorf("failed to load system: %w", err)
 	}
 
-	// Load index.json
-	indexPath := filepath.Join(architectDir, "index.json")
-	idx, err := index.LoadIndex(indexPath)
+	// Load index.json (pass root path, not file path)
+	idx, err := index.LoadIndex(cwd)
 	if err != nil {
 		return fmt.Errorf("failed to load index: %w\nHint: Run 'architect index' to generate the index", err)
 	}

@@ -13,35 +13,24 @@ import (
 
 var watchCmd = &cobra.Command{
 	Use:   "watch",
-	Short: "Watch the system in real-time with an interactive TUI",
-	Long: `Opens an interactive terminal UI that shows the system architecture
-and tracks changes in real-time. Press 4 or D to see semantic diffs.`,
-	Run: runWatch,
+	Short: "Watch system diff in real-time",
+	Run: func(cmd *cobra.Command, args []string) {
+		cwd, _ := os.Getwd()
+
+		if _, err := os.Stat(filepath.Join(cwd, ".architect", "system.yaml")); os.IsNotExist(err) {
+			log.Fatal(".architect/system.yaml not found. Run 'architect init' first")
+		}
+
+		// Try daemon first, fall back to standalone
+		m := tui.NewModel(cwd)
+
+		p := tea.NewProgram(m, tea.WithAltScreen())
+		if _, err := p.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		}
+	},
 }
 
 func init() {
 	rootCmd.AddCommand(watchCmd)
-}
-
-func runWatch(cmd *cobra.Command, args []string) {
-	// Get current directory
-	cwd, err := os.Getwd()
-	if err != nil {
-		log.Fatalf("Failed to get current directory: %v", err)
-	}
-
-	// Check for .architect directory
-	architectDir := filepath.Join(cwd, ".architect")
-	if _, err := os.Stat(architectDir); os.IsNotExist(err) {
-		log.Fatalf(".architect/ directory not found. Run 'architect init' first")
-	}
-
-	// Create TUI model (connects to daemon)
-	m := tui.NewModel(cwd)
-
-	// Run the TUI
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		fmt.Printf("Error running TUI: %v\n", err)
-	}
 }

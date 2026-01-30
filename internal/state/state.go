@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chati/architect/internal/claude"
 	"github.com/chati/architect/internal/git"
 	"github.com/chati/architect/internal/index"
 	"github.com/chati/architect/internal/model"
@@ -13,16 +14,19 @@ import (
 type Store struct {
 	mu sync.RWMutex
 
-	system *model.System
-	index  *index.Index
-	diff   *git.DiffResult
+	system   *model.System
+	index    *index.Index
+	diff     *git.DiffResult
+	analysis *claude.DiffAnalysis
 
-	rootDir      string
-	diffBase     string
-	diffHead     string
-	lastIndexed  time.Time
-	fileChanges  []FileChange
-	maxChanges   int // Keep last N changes
+	rootDir         string
+	diffBase        string
+	diffHead        string
+	lastIndexed     time.Time
+	lastDiffHash    string
+	analysisLoading bool
+	fileChanges     []FileChange
+	maxChanges      int // Keep last N changes
 }
 
 // FileChange represents a detected file change
@@ -165,4 +169,56 @@ func (s *Store) UpdateDiff() error {
 	defer s.mu.Unlock()
 	s.diff = diff
 	return nil
+}
+
+// GetAnalysis returns the current analysis
+func (s *Store) GetAnalysis() *claude.DiffAnalysis {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.analysis
+}
+
+// SetAnalysis sets the current analysis
+func (s *Store) SetAnalysis(analysis *claude.DiffAnalysis) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analysis = analysis
+	if analysis != nil {
+		s.lastDiffHash = analysis.DiffHash
+	}
+}
+
+// IsAnalysisStale returns true if analysis needs to be regenerated
+func (s *Store) IsAnalysisStale() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.diff == nil {
+		return false // No diff, no analysis needed
+	}
+
+	currentHash := claude.HashDiff(s.diff)
+	return s.lastDiffHash != currentHash
+}
+
+// IsAnalysisLoading returns true if analysis is currently being generated
+func (s *Store) IsAnalysisLoading() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.analysisLoading
+}
+
+// SetAnalysisLoading sets the analysis loading state
+func (s *Store) SetAnalysisLoading(loading bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analysisLoading = loading
+}
+
+// InvalidateAnalysis clears the current analysis
+func (s *Store) InvalidateAnalysis() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analysis = nil
+	s.lastDiffHash = ""
 }

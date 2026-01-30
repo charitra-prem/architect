@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/chati/architect/internal/ai"
 	"github.com/chati/architect/internal/git"
+	"github.com/chati/architect/internal/model"
 )
 
 // handleExpandCollapse handles expand/collapse for the current cursor line
@@ -17,11 +20,17 @@ func (m Model) handleExpandCollapse() Model {
 
 	switch item.Type {
 	case "domain":
+		// Domain key might be "analysis:domain" for analysis view
 		m.expandedDomains[item.Domain] = !m.expandedDomains[item.Domain]
 		m = m.rebuildLineMapForCurrentView(false)
 	case "component":
 		key := item.Domain + "/" + item.Component
 		m.expandedComponents[key] = !m.expandedComponents[key]
+		m = m.rebuildLineMapForCurrentView(false)
+	case "hidden":
+		// Toggle hidden files section expansion
+		hiddenKey := item.Domain + "/" + item.Component + ":hidden"
+		m.hiddenExpanded[hiddenKey] = !m.hiddenExpanded[hiddenKey]
 		m = m.rebuildLineMapForCurrentView(false)
 	}
 
@@ -34,6 +43,10 @@ func (m Model) rebuildLineMapForCurrentView(resetCursor bool) Model {
 	case DomainView:
 		return m.rebuildLineMapForDomain(resetCursor)
 	case DiffView:
+		// Check if showing analysis view
+		if m.showAnalysis {
+			return m.rebuildLineMapForAnalysis(resetCursor)
+		}
 		// Dispatch based on diff grouping mode
 		switch m.diffGrouping {
 		case DiffByDomain:
@@ -42,6 +55,8 @@ func (m Model) rebuildLineMapForCurrentView(resetCursor bool) Model {
 			return m.rebuildLineMapForDiffByLayer(resetCursor)
 		case DiffByFlow:
 			return m.rebuildLineMapForDiffByFlow(resetCursor)
+		case DiffByTimeline:
+			return m.rebuildLineMapForTimeline(resetCursor)
 		default:
 			return m.rebuildLineMap(resetCursor)
 		}
@@ -51,6 +66,8 @@ func (m Model) rebuildLineMapForCurrentView(resetCursor bool) Model {
 		return m.rebuildLineMapForFlow(resetCursor)
 	case MatrixView:
 		return m.rebuildLineMapForMatrix(resetCursor)
+	case SessionView:
+		return m.rebuildLineMapForSessions(resetCursor)
 	case FilesView:
 		return m.rebuildLineMapForFiles(resetCursor)
 	default:
@@ -469,43 +486,35 @@ func (m Model) rebuildLineMapForFlow(resetCursor bool) Model {
 	}
 	sortStrings(flowNames)
 
-	// Build line map for flows
+	// Build line map for flows with 3-level hierarchy
 	for _, flowName := range flowNames {
 		flow := m.system.Flows[flowName]
 
-		// Flow line (reuse domain type)
+		// Flow line (type "domain")
 		m.lineMap = append(m.lineMap, LineItem{
 			Type:   "domain",
 			Domain: flowName,
 		})
 
 		if m.expandedDomains[flowName] {
-			// Description line
+			// Description line (not selectable)
 			if flow.Description != "" {
-				m.lineMap = append(m.lineMap, LineItem{Type: "description"})
+				m.lineMap = append(m.lineMap, LineItem{Type: "description", Domain: flowName})
 			}
 
-			// Step lines (use component type)
+			// Step lines (type "component") - NOT expandable in Flow View (use Domain View for files)
 			for _, step := range flow.Steps {
 				parts := strings.Split(step, "/")
 				if len(parts) != 2 {
 					continue
 				}
 
+				// Step line - no file expansion in Flow View
 				m.lineMap = append(m.lineMap, LineItem{
 					Type:      "component",
-					Domain:    parts[0],
-					Component: parts[1],
+					Domain:    flowName, // Use flow name as "domain" for expand key
+					Component: step,     // Full step path as component
 				})
-
-				// Check if component has description
-				if d, ok := m.system.Domains[parts[0]]; ok {
-					if c, ok := d.Components[parts[1]]; ok {
-						if c.Description != "" {
-							m.lineMap = append(m.lineMap, LineItem{Type: "description"})
-						}
-					}
-				}
 			}
 
 			// Empty line after flow
@@ -519,7 +528,7 @@ func (m Model) rebuildLineMapForFlow(resetCursor bool) Model {
 	// Find first selectable line
 	firstSelectable := -1
 	for i, item := range m.lineMap {
-		if item.Type == "domain" || item.Type == "component" {
+		if item.Type == "domain" || item.Type == "component" || item.Type == "file" {
 			firstSelectable = i
 			break
 		}
@@ -694,84 +703,51 @@ func (m Model) rebuildLineMapForDiffByLayer(resetCursor bool) Model {
 	return m
 }
 
-func (m Model) rebuildLineMapForDiffByFlow(resetCursor bool) Model {
+func (m Model) rebuildLineMapForAnalysis(resetCursor bool) Model {
 	m.lineMap = make([]LineItem, 0)
 
-	if m.diff == nil || m.system == nil {
+	if m.analysis == nil {
+		// No analysis yet, no navigation needed
 		return m
 	}
 
-	// Add placeholder lines for header
-	for i := 0; i < 10; i++ {
+	// Count header lines (varies based on content, approximate)
+	// We'll add placeholder header lines for the summary section
+	// This is a rough estimate - actual rendering may differ
+	headerLines := 15 // Approximate for summary + key changes + impact sections
+	for i := 0; i < headerLines; i++ {
 		m.lineMap = append(m.lineMap, LineItem{Type: "header"})
 	}
 
-	if len(m.system.Flows) == 0 {
-		m.lineMap = append(m.lineMap, LineItem{Type: "footer"})
-		return m
+	// Sort domains for consistent display
+	var domains []string
+	for domain := range m.analysis.DomainAnalyses {
+		domains = append(domains, domain)
 	}
+	sort.Strings(domains)
 
-	// Create a set of changed components
-	changedComponents := make(map[string]bool)
-	for _, change := range m.diff.Changes {
-		if change.Domain != "" && change.Component != "" {
-			changedComponents[change.Domain+"/"+change.Component] = true
-		}
-	}
-
-	// Analyze which flows are affected
-	affectedFlows := make(map[string][]string)
-	for flowName, flow := range m.system.Flows {
-		for _, step := range flow.Steps {
-			if changedComponents[step] {
-				affectedFlows[flowName] = append(affectedFlows[flowName], step)
-			}
-		}
-	}
-
-	// Sort flow names
-	flowNames := make([]string, 0, len(m.system.Flows))
-	for name := range m.system.Flows {
-		flowNames = append(flowNames, name)
-	}
-	sortStrings(flowNames)
-
-	// Build line map for flows
-	for _, flowName := range flowNames {
-		flow := m.system.Flows[flowName]
-		affectedSteps := affectedFlows[flowName]
-
-		if len(affectedSteps) == 0 {
-			continue
-		}
-
-		// Flow line (use domain type)
+	// Build line map for domains
+	for _, domain := range domains {
+		// Domain line - use "analysis:domain" as key for expand state
 		m.lineMap = append(m.lineMap, LineItem{
 			Type:   "domain",
-			Domain: flowName,
+			Domain: "analysis:" + domain, // Prefix to distinguish from other views
 		})
 
-		if m.expandedDomains[flowName] {
-			// Description line
-			if flow.Description != "" {
+		if m.expandedDomains["analysis:"+domain] {
+			// Add lines for the domain content
+			domainAnalysis := m.analysis.DomainAnalyses[domain]
+			contentLines := strings.Split(domainAnalysis.Content, "\n")
+			for _, line := range contentLines {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "# Domain:") {
+					continue
+				}
+				// Each content line is not selectable
 				m.lineMap = append(m.lineMap, LineItem{Type: "description"})
 			}
 
-			// Step lines (use component type)
-			for _, step := range flow.Steps {
-				parts := strings.Split(step, "/")
-				if len(parts) != 2 {
-					continue
-				}
-
-				m.lineMap = append(m.lineMap, LineItem{
-					Type:      "component",
-					Domain:    parts[0],
-					Component: parts[1],
-				})
-			}
-
-			// Empty line after flow
+			// Empty line after expanded domain
 			m.lineMap = append(m.lineMap, LineItem{Type: "empty"})
 		}
 	}
@@ -782,7 +758,7 @@ func (m Model) rebuildLineMapForDiffByFlow(resetCursor bool) Model {
 	// Find first selectable line
 	firstSelectable := -1
 	for i, item := range m.lineMap {
-		if item.Type == "domain" || item.Type == "component" {
+		if item.Type == "domain" {
 			firstSelectable = i
 			break
 		}
@@ -805,4 +781,308 @@ func (m Model) rebuildLineMapForDiffByFlow(resetCursor bool) Model {
 	}
 
 	return m
+}
+
+func (m Model) rebuildLineMapForDiffByFlow(resetCursor bool) Model {
+	m.lineMap = make([]LineItem, 0)
+
+	if m.diff == nil || m.system == nil {
+		return m
+	}
+
+	// Add placeholder lines for header
+	for i := 0; i < 10; i++ {
+		m.lineMap = append(m.lineMap, LineItem{Type: "header"})
+	}
+
+	if len(m.system.Flows) == 0 {
+		m.lineMap = append(m.lineMap, LineItem{Type: "footer"})
+		return m
+	}
+
+	// Create maps for changed components and files
+	changedComponents := make(map[string]bool)
+	changedFilesByComponent := make(map[string][]git.FileDiff)
+	for _, change := range m.diff.Changes {
+		if change.Domain != "" && change.Component != "" {
+			key := change.Domain + "/" + change.Component
+			changedComponents[key] = true
+			changedFilesByComponent[key] = append(changedFilesByComponent[key], change)
+		}
+	}
+
+	// Analyze which flows are affected
+	affectedFlows := make(map[string][]string)
+	for flowName, flow := range m.system.Flows {
+		for _, step := range flow.Steps {
+			if changedComponents[step] {
+				affectedFlows[flowName] = append(affectedFlows[flowName], step)
+			}
+		}
+	}
+
+	// Sort flow names
+	flowNames := make([]string, 0, len(m.system.Flows))
+	for name := range m.system.Flows {
+		flowNames = append(flowNames, name)
+	}
+	sortStrings(flowNames)
+
+	// Build line map for flows with 3-level hierarchy
+	for _, flowName := range flowNames {
+		flow := m.system.Flows[flowName]
+		affectedSteps := affectedFlows[flowName]
+
+		if len(affectedSteps) == 0 {
+			continue
+		}
+
+		// Flow line (use domain type)
+		m.lineMap = append(m.lineMap, LineItem{
+			Type:   "domain",
+			Domain: flowName,
+		})
+
+		if m.expandedDomains[flowName] {
+			// Description line
+			if flow.Description != "" {
+				m.lineMap = append(m.lineMap, LineItem{Type: "description", Domain: flowName})
+			}
+
+			// Step lines - each step is expandable
+			for _, step := range flow.Steps {
+				// Step line (use flowName as domain for expand key)
+				m.lineMap = append(m.lineMap, LineItem{
+					Type:      "component",
+					Domain:    flowName,
+					Component: step,
+				})
+
+				// If step is expanded and has changed files, show them with relevance filtering
+				stepKey := flowName + "/" + step
+				if m.expandedComponents[stepKey] {
+					changedFiles := changedFilesByComponent[step]
+					parts := strings.Split(step, "/")
+					domain := ""
+					comp := ""
+					if len(parts) == 2 {
+						domain = parts[0]
+						comp = parts[1]
+					}
+
+					// Get relevance-scored files (or use heuristic if no scorer)
+					relevantFiles, hiddenFiles := m.getRelevantFilesForStep(flow, flowName, step, changedFiles)
+
+					// Show relevant files with scores
+					for _, rf := range relevantFiles {
+						m.lineMap = append(m.lineMap, LineItem{
+							Type:      "file",
+							Domain:    domain,
+							Component: comp,
+							File:      rf.Path,
+							Score:     rf.Score,
+							Reasoning: rf.Reasoning,
+						})
+					}
+
+					// Show hidden files section if there are any
+					if len(hiddenFiles) > 0 {
+						hiddenKey := stepKey + ":hidden"
+						m.lineMap = append(m.lineMap, LineItem{
+							Type:      "hidden",
+							Domain:    flowName,
+							Component: step,
+							File:      fmt.Sprintf("%d files hidden (low relevance)", len(hiddenFiles)),
+						})
+
+						// If hidden section is expanded, show those files too
+						if m.hiddenExpanded[hiddenKey] {
+							for _, hf := range hiddenFiles {
+								m.lineMap = append(m.lineMap, LineItem{
+									Type:      "file",
+									Domain:    domain,
+									Component: comp,
+									File:      hf.Path,
+									Score:     hf.Score,
+									Reasoning: hf.Reasoning,
+								})
+							}
+						}
+					}
+				}
+			}
+
+			// Empty line after flow
+			m.lineMap = append(m.lineMap, LineItem{Type: "empty"})
+		}
+	}
+
+	// Footer line
+	m.lineMap = append(m.lineMap, LineItem{Type: "footer"})
+
+	// Find first selectable line
+	firstSelectable := -1
+	for i, item := range m.lineMap {
+		if item.Type == "domain" || item.Type == "component" || item.Type == "file" || item.Type == "hidden" {
+			firstSelectable = i
+			break
+		}
+	}
+
+	if firstSelectable != -1 {
+		if resetCursor {
+			m.cursor = firstSelectable
+		} else {
+			if m.cursor >= len(m.lineMap) || m.cursor < firstSelectable {
+				m.cursor = firstSelectable
+			}
+			if m.cursor < len(m.lineMap) {
+				item := m.lineMap[m.cursor]
+				if item.Type == "header" || item.Type == "footer" || item.Type == "empty" || item.Type == "description" {
+					m.cursor = firstSelectable
+				}
+			}
+		}
+	}
+
+	return m
+}
+
+// getRelevantFilesForStep returns files split into relevant and hidden based on flow relevance
+func (m Model) getRelevantFilesForStep(flow model.Flow, flowName, step string, files []git.FileDiff) (relevant, hidden []ai.FileRelevance) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+
+	cacheKey := flowName + ":" + step
+
+	// Check if we have cached relevance scores
+	if cached, ok := m.relevanceCache[cacheKey]; ok {
+		return filterByThreshold(cached, 0.3)
+	}
+
+	// For now, always use heuristic scoring for speed
+	// LLM scoring can be enabled later with async loading
+	scores := heuristicScoreFiles(flow, files)
+	m.relevanceCache[cacheKey] = scores
+	return filterByThreshold(scores, 0.3)
+}
+
+// filterByThreshold splits files into relevant and hidden based on score threshold
+func filterByThreshold(scores []ai.FileRelevance, threshold float64) (relevant, hidden []ai.FileRelevance) {
+	for _, s := range scores {
+		if s.Score >= threshold {
+			relevant = append(relevant, s)
+		} else {
+			hidden = append(hidden, s)
+		}
+	}
+	return relevant, hidden
+}
+
+// heuristicScoreFiles provides simple path-based scoring without LLM
+func heuristicScoreFiles(flow model.Flow, files []git.FileDiff) []ai.FileRelevance {
+	keywords := extractFlowKeywords(flow.Name + " " + flow.Description)
+
+	scores := make([]ai.FileRelevance, len(files))
+	for i, file := range files {
+		pathLower := strings.ToLower(file.Path)
+
+		// Count keyword matches
+		matches := 0
+		for _, kw := range keywords {
+			if strings.Contains(pathLower, kw) {
+				matches++
+			}
+		}
+
+		// Calculate base score from matches
+		score := 0.0
+		if len(keywords) > 0 {
+			score = float64(matches) / float64(len(keywords))
+		}
+
+		// Boost score for certain patterns
+		if strings.Contains(pathLower, "index.") || strings.Contains(pathLower, "main.") {
+			score = score + 0.2
+		}
+
+		// Give a minimum score to all files since they're part of a changed component
+		// that's in the flow - they're at least tangentially relevant
+		if score < 0.15 {
+			score = 0.15
+		}
+
+		if score > 1.0 {
+			score = 1.0
+		}
+
+		reasoning := "Part of flow component"
+		if matches > 0 {
+			reasoning = fmt.Sprintf("Matched %d keywords", matches)
+		}
+
+		scores[i] = ai.FileRelevance{
+			Path:      file.Path,
+			Score:     score,
+			Reasoning: reasoning,
+		}
+	}
+
+	return scores
+}
+
+// extractFlowKeywords extracts relevant keywords from text
+func extractFlowKeywords(text string) []string {
+	text = strings.ToLower(text)
+
+	stopWords := map[string]bool{
+		"the": true, "a": true, "an": true, "and": true, "or": true,
+		"to": true, "for": true, "of": true, "in": true, "on": true,
+		"with": true, "flow": true, "user": true, "data": true,
+	}
+
+	// Important short keywords to always include
+	shortKeywords := map[string]bool{
+		"ai": true, "ui": true, "db": true, "api": true,
+	}
+
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+
+	var keywords []string
+	seen := make(map[string]bool)
+	for _, w := range words {
+		// Include if it's at least 3 chars, or if it's an important short keyword
+		if (len(w) >= 3 || shortKeywords[w]) && !stopWords[w] && !seen[w] {
+			seen[w] = true
+			keywords = append(keywords, w)
+		}
+	}
+
+	// Add synonyms for common patterns
+	synonyms := map[string][]string{
+		"ai":        {"chat", "assistant", "llm", "gpt", "claude"},
+		"assistant": {"chat", "ai", "bot"},
+		"audio":     {"sound", "voice", "speech", "transcribe"},
+		"calendar":  {"schedule", "meeting", "event"},
+		"export":    {"download", "save"},
+		"sync":      {"synchron", "storage"},
+		"note":      {"notes", "document", "meeting"},
+	}
+
+	// Add synonyms for matched keywords
+	for _, kw := range keywords {
+		if syns, ok := synonyms[kw]; ok {
+			for _, syn := range syns {
+				if !seen[syn] {
+					seen[syn] = true
+					keywords = append(keywords, syn)
+				}
+			}
+		}
+	}
+
+	return keywords
 }

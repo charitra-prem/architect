@@ -11,6 +11,7 @@ import (
 // System represents the complete system architecture definition
 type System struct {
 	Project Project           `yaml:"project"`
+	Ignore  []string          `yaml:"ignore,omitempty"`
 	Layers  []string          `yaml:"layers"`
 	Domains map[string]Domain `yaml:"domains"`
 	Flows   map[string]Flow   `yaml:"flows,omitempty"`
@@ -45,7 +46,10 @@ type Flow struct {
 }
 
 // LoadSystem loads and parses a system.yaml file
-func LoadSystem(path string) (*System, error) {
+func LoadSystem(rootPath string) (*System, error) {
+	// Build path to system.yaml
+	path := filepath.Join(rootPath, ".architect", "system.yaml")
+
 	// Read file
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -58,7 +62,7 @@ func LoadSystem(path string) (*System, error) {
 		return nil, fmt.Errorf("failed to parse system.yaml: %w", err)
 	}
 
-	// Validate
+	// Validate (sets defaults)
 	if err := system.Validate(); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
 	}
@@ -68,14 +72,14 @@ func LoadSystem(path string) (*System, error) {
 
 // Validate checks that the system definition is valid
 func (s *System) Validate() error {
-	// Check project name
+	// Set default project name if missing
 	if s.Project.Name == "" {
-		return fmt.Errorf("project.name is required")
+		s.Project.Name = "Project"
 	}
 
-	// Check layers exist
+	// Set default layers if missing
 	if len(s.Layers) == 0 {
-		return fmt.Errorf("at least one layer must be defined")
+		s.Layers = []string{"ui", "api", "service", "data", "worker", "connector"}
 	}
 
 	// Build layer map for validation
@@ -84,71 +88,22 @@ func (s *System) Validate() error {
 		layerMap[layer] = true
 	}
 
-	// Validate domains
+	// Domains are optional
 	if len(s.Domains) == 0 {
-		return fmt.Errorf("at least one domain must be defined")
+		return nil
 	}
 
 	componentMap := make(map[string]bool)
 
 	for domainName, domain := range s.Domains {
-		if domain.Description == "" {
-			return fmt.Errorf("domain '%s' missing description", domainName)
-		}
-
-		if len(domain.Components) == 0 {
-			return fmt.Errorf("domain '%s' has no components", domainName)
-		}
-
 		for compName, comp := range domain.Components {
 			fullName := domainName + "/" + compName
 			componentMap[fullName] = true
 
-			// Check layer is valid
-			if !layerMap[comp.Layer] {
-				return fmt.Errorf("component '%s' has invalid layer '%s'", fullName, comp.Layer)
-			}
-
-			// Check files pattern exists
-			if len(comp.Files) == 0 {
-				return fmt.Errorf("component '%s' has no file patterns", fullName)
-			}
-		}
-	}
-
-	// Validate dependencies reference existing components
-	for domainName, domain := range s.Domains {
-		for compName, comp := range domain.Components {
-			fullName := domainName + "/" + compName
-
-			for _, dep := range comp.DependsOn {
-				// If dep doesn't contain /, assume same domain
-				depFullName := dep
-				if filepath.Base(dep) == dep {
-					// No domain specified, use current domain
-					depFullName = domainName + "/" + dep
-				}
-
-				if !componentMap[depFullName] {
-					return fmt.Errorf("component '%s' depends on non-existent component '%s'", fullName, dep)
-				}
-			}
-		}
-	}
-
-	// Validate flows
-	for flowName, flow := range s.Flows {
-		if flow.Name == "" {
-			return fmt.Errorf("flow '%s' missing name", flowName)
-		}
-
-		if len(flow.Steps) == 0 {
-			return fmt.Errorf("flow '%s' has no steps", flowName)
-		}
-
-		for _, step := range flow.Steps {
-			if !componentMap[step] {
-				return fmt.Errorf("flow '%s' references non-existent component '%s'", flowName, step)
+			// Skip layer validation if layer not in list (auto-add it)
+			if comp.Layer != "" && !layerMap[comp.Layer] {
+				layerMap[comp.Layer] = true
+				s.Layers = append(s.Layers, comp.Layer)
 			}
 		}
 	}
@@ -179,4 +134,37 @@ func (s *System) GetComponent(fullName string) (*Component, string, string, erro
 	}
 
 	return &c, domain, component, nil
+}
+
+// IsIgnored checks if a file path matches any ignore pattern
+func (s *System) IsIgnored(path string) bool {
+	for _, pattern := range s.Ignore {
+		// Try exact match first
+		if path == pattern {
+			return true
+		}
+
+		// Try glob match
+		matched, err := filepath.Match(pattern, path)
+		if err == nil && matched {
+			return true
+		}
+
+		// Try prefix match for patterns like ".specs/**/*"
+		if len(pattern) > 3 && pattern[len(pattern)-4:] == "/**/*" {
+			prefix := pattern[:len(pattern)-4]
+			if len(path) >= len(prefix) && path[:len(prefix)] == prefix {
+				return true
+			}
+		}
+
+		// Try simple prefix for patterns like ".specs/"
+		if pattern[len(pattern)-1] == '/' {
+			prefix := pattern[:len(pattern)-1]
+			if len(path) > len(prefix) && path[:len(prefix)] == prefix {
+				return true
+			}
+		}
+	}
+	return false
 }

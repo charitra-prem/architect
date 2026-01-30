@@ -38,11 +38,10 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf(".architect/ directory not found. Run 'architect init' first")
 	}
 
-	// Load system.yaml
-	systemPath := filepath.Join(architectDir, "system.yaml")
-	fmt.Printf("Loading %s...\n", systemPath)
+	// Load system.yaml (pass root path)
+	fmt.Printf("Loading system.yaml...\n")
 
-	sys, err := model.LoadSystem(systemPath)
+	sys, err := model.LoadSystem(cwd)
 	if err != nil {
 		return fmt.Errorf("failed to load system: %w", err)
 	}
