@@ -6,228 +6,229 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/chati/architect/internal/discover"
+	"github.com/chati/architect/internal/symbols"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 var (
-	initDryRun      bool
-	initForce       bool
-	initSkipFlows   bool
+	initForce     bool
+	initSkipHooks bool
 )
 
 var initCmd = &cobra.Command{
 	Use:   "init",
-	Short: "Initialize .architect/ directory with auto-discovered system.yaml",
-	Long: `Automatically discovers your project structure and generates a system.yaml file.
+	Short: "Initialize architect with tree-sitter code indexing",
+	Long: `Initialize architect by indexing your codebase using tree-sitter.
 
-This command scans your project for:
-  - Package manifests (Cargo.toml, package.json, go.mod, etc.)
-  - Directory structure (apps/, packages/, crates/, etc.)
-  - Entry points (routes, main files, workers)
-  - Dependencies (by analyzing imports)
-  - Data flows (by tracing from entry points)
+This command will:
+  1. Create .architect directory
+  2. Parse all supported source files (Go, TypeScript, Python, Rust)
+  3. Extract symbols (functions, classes, methods, imports)
+  4. Store in local SQLite database for fast searching
+  5. Install git hooks for auto-sync (unless --skip-hooks)
 
-The generated system.yaml will include:
-  - Automatically detected domains and components
-  - Inferred layer assignments based on naming conventions
-  - Auto-discovered flows through the system
+Example:
+  architect init
 
-Flags:
-  --dry-run    Preview the generated YAML without writing to disk
-  --force      Overwrite existing system.yaml if it exists`,
+Supported languages:
+  - Go (.go)
+  - TypeScript/JavaScript (.ts, .tsx, .js, .jsx)
+  - Python (.py)
+  - Rust (.rs)`,
 	RunE: runInit,
 }
 
 func init() {
 	rootCmd.AddCommand(initCmd)
-	initCmd.Flags().BoolVar(&initDryRun, "dry-run", false, "Preview the generated YAML without writing")
-	initCmd.Flags().BoolVar(&initForce, "force", false, "Overwrite existing system.yaml")
-	initCmd.Flags().BoolVar(&initSkipFlows, "skip-flows", false, "Skip flow detection (faster for large projects)")
+	initCmd.Flags().BoolVar(&initForce, "force", false, "Force re-index even if already initialized")
+	initCmd.Flags().BoolVar(&initSkipHooks, "skip-hooks", false, "Skip installing git hooks")
 }
 
 func runInit(cmd *cobra.Command, args []string) error {
-	// Get current directory
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("failed to get current directory: %w", err)
 	}
 
-	// Check if system.yaml already exists
+	// Check for git repo
+	gitDir := filepath.Join(cwd, ".git")
+	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
+		return fmt.Errorf("not a git repository (no .git directory found)")
+	}
+
+	// Get current branch
+	branch, err := getCurrentBranch(cwd)
+	if err != nil {
+		return fmt.Errorf("failed to get current branch: %w", err)
+	}
+	fmt.Printf("Current branch: %s\n", branch)
+
+	// Create .architect directory
 	architectDir := filepath.Join(cwd, ".architect")
-	systemPath := filepath.Join(architectDir, "system.yaml")
-
-	if !initForce && !initDryRun {
-		if _, err := os.Stat(systemPath); err == nil {
-			return fmt.Errorf("system.yaml already exists at %s (use --force to overwrite)", systemPath)
-		}
-	}
-
-	fmt.Println("🔍 Discovering project structure...")
-
-	// Step 1: Detect project type
-	project, err := discover.DetectProject(cwd)
-	if err != nil {
-		return fmt.Errorf("failed to detect project: %w", err)
-	}
-
-	fmt.Printf("   Project type: %s\n", project.Type)
-	fmt.Printf("   Languages: %s\n", strings.Join(project.Languages, ", "))
-	if len(project.WorkspaceDirs) > 0 {
-		fmt.Printf("   Workspace dirs: %s\n", strings.Join(project.WorkspaceDirs, ", "))
-	}
-
-	// Step 2: Discover components
-	fmt.Println("\n📦 Discovering components...")
-	domains, err := discover.DiscoverComponents(project)
-	if err != nil {
-		return fmt.Errorf("failed to discover components: %w", err)
-	}
-
-	totalComponents := 0
-	for _, domain := range domains {
-		totalComponents += len(domain.Components)
-		fmt.Printf("   %s: %d components\n", domain.Name, len(domain.Components))
-	}
-	fmt.Printf("   Total: %d domains, %d components\n", len(domains), totalComponents)
-
-	var significantFlows []*discover.DetectedFlow
-
-	if !initSkipFlows {
-		// Step 3: Build dependency graph
-		fmt.Println("\n🔗 Analyzing dependencies...")
-		graph, err := discover.BuildDependencyGraph(cwd, domains)
-		if err != nil {
-			fmt.Printf("   Warning: Failed to build dependency graph: %v\n", err)
-			graph = discover.NewDependencyGraph()
-		} else {
-			fmt.Printf("   Analyzed %d files\n", len(graph.Files))
-		}
-
-		// Step 4: Find entry points
-		fmt.Println("\n🚀 Finding entry points...")
-		entryPoints, err := discover.FindEntryPoints(cwd, domains)
-		if err != nil {
-			fmt.Printf("   Warning: Failed to find entry points: %v\n", err)
-			entryPoints = []*discover.EntryPoint{}
-		} else {
-			fmt.Printf("   Found %d entry points\n", len(entryPoints))
-		}
-
-		// Step 5: Detect flows
-		fmt.Println("\n🌊 Detecting flows...")
-		flows := discover.TraceFlows(graph, entryPoints, domains)
-		significantFlows = discover.FindSignificantFlows(flows, 0.5)
-		fmt.Printf("   Detected %d significant flows\n", len(significantFlows))
-
-		// Step 6: Validate layers
-		fmt.Println("\n✅ Validating layers...")
-		var allComponents []*discover.DiscoveredComponent
-		for _, domain := range domains {
-			allComponents = append(allComponents, domain.Components...)
-		}
-
-		// Build component dependencies from graph
-		compDeps := make(map[string][]string)
-		for compName, compNode := range graph.Components {
-			compDeps[compName] = compNode.Imports
-		}
-
-		warnings := discover.ValidateLayers(allComponents, compDeps)
-		if len(warnings) > 0 {
-			fmt.Printf("   ⚠️  %d layer violations detected:\n", len(warnings))
-			for _, w := range warnings {
-				fmt.Printf("      - %s\n", w)
-			}
-		} else {
-			fmt.Println("   No layer violations detected")
-		}
-	} else {
-		fmt.Println("\n⏭️  Skipping flow detection (use without --skip-flows to detect flows)")
-	}
-
-	// Generate YAML
-	fmt.Println("\n📝 Generating system.yaml...")
-	yamlContent, err := generateSystemYAML(project, domains, significantFlows)
-	if err != nil {
-		return fmt.Errorf("failed to generate YAML: %w", err)
-	}
-
-	if initDryRun {
-		fmt.Println("\n--- Generated system.yaml (dry-run) ---")
-		fmt.Println(yamlContent)
-		fmt.Println("--- End of preview ---")
-		return nil
-	}
-
-	// Create directory and write file
 	if err := os.MkdirAll(architectDir, 0755); err != nil {
 		return fmt.Errorf("failed to create .architect directory: %w", err)
 	}
 
-	if err := os.WriteFile(systemPath, []byte(yamlContent), 0644); err != nil {
-		return fmt.Errorf("failed to write system.yaml: %w", err)
+	// Check if already initialized
+	dbPath := filepath.Join(architectDir, "symbols.db")
+	if !initForce {
+		if _, err := os.Stat(dbPath); err == nil {
+			fmt.Println("")
+			fmt.Println("Architect is already initialized. Use --force to re-index.")
+			return nil
+		}
 	}
 
-	fmt.Printf("\n✓ Created %s\n", systemPath)
-	fmt.Printf("\nNext steps:\n")
-	fmt.Printf("1. Review and customize .architect/system.yaml\n")
-	fmt.Printf("2. Run 'architect index' to generate the file index\n")
-	fmt.Printf("3. Run 'architect watch' to view your system\n")
+	// Remove old database if forcing
+	if initForce {
+		os.Remove(dbPath)
+	}
+
+	// Create indexer and index files
+	fmt.Println("")
+	fmt.Println("Scanning and parsing files with tree-sitter...")
+	indexer, err := symbols.NewIndexer(cwd)
+	if err != nil {
+		return fmt.Errorf("failed to create indexer: %w", err)
+	}
+	defer indexer.Close()
+
+	var lastCurrent, lastTotal int
+	err = indexer.IndexAll(func(current, total int) {
+		if current != lastCurrent || total != lastTotal {
+			fmt.Printf("\rIndexing: %d/%d files", current, total)
+			lastCurrent = current
+			lastTotal = total
+		}
+	})
+	fmt.Println() // New line after progress
+
+	if err != nil {
+		return fmt.Errorf("failed to index files: %w", err)
+	}
+
+	// Get stats
+	stats, err := indexer.GetStats()
+	if err != nil {
+		fmt.Printf("Warning: could not get stats: %v\n", err)
+	} else {
+		fmt.Println("")
+		fmt.Println("Index statistics:")
+		fmt.Printf("  Files:     %d\n", stats.TotalFiles)
+		fmt.Printf("  Symbols:   %d\n", stats.TotalSymbols)
+		fmt.Printf("  Functions: %d\n", stats.FunctionCount)
+		fmt.Printf("  Methods:   %d\n", stats.MethodCount)
+		fmt.Printf("  Classes:   %d\n", stats.ClassCount)
+		fmt.Printf("  Structs:   %d\n", stats.StructCount)
+		fmt.Println("")
+		fmt.Println("By language:")
+		for lang, count := range stats.ByLanguage {
+			fmt.Printf("  %s: %d files\n", lang, count)
+		}
+	}
+
+	// Save config
+	configPath := filepath.Join(architectDir, "config.yaml")
+	config := fmt.Sprintf(`# Architect configuration
+# Generated by 'architect init'
+
+branch: "%s"
+indexer: "tree-sitter"
+`, branch)
+
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		return fmt.Errorf("failed to write config: %w", err)
+	}
+
+	// Install git hooks
+	if !initSkipHooks {
+		fmt.Println("")
+		fmt.Println("Installing git hooks...")
+		if err := installGitHooks(cwd); err != nil {
+			fmt.Printf("Warning: failed to install git hooks: %v\n", err)
+			fmt.Println("You can manually install them later with: architect hooks install")
+		} else {
+			fmt.Println("Git hooks installed")
+		}
+	}
+
+	fmt.Println("")
+	fmt.Println("Initialization complete!")
+	fmt.Println("")
+	fmt.Println("Next steps:")
+	fmt.Println("  1. Run 'architect watch' to start the TUI")
+	fmt.Println("  2. Or use 'architect search \"query\"' to search symbols")
+	fmt.Println("")
+	fmt.Println("The index will auto-update on commits and branch switches.")
 
 	return nil
 }
 
-// generateSystemYAML creates the YAML content for system.yaml
-func generateSystemYAML(project *discover.ProjectInfo, domains []*discover.DiscoveredDomain, flows []*discover.DetectedFlow) (string, error) {
-	// Build the system structure
-	system := map[string]interface{}{
-		"project": map[string]interface{}{
-			"name":        project.Name,
-			"description": project.Description,
-		},
-		"layers": discover.GetDefaultLayers(),
-	}
-
-	// Build domains
-	domainsMap := make(map[string]interface{})
-	for _, domain := range domains {
-		componentsMap := make(map[string]interface{})
-
-		for _, comp := range domain.Components {
-			compData := map[string]interface{}{
-				"description": comp.Description,
-				"layer":       comp.Layer,
-				"files":       comp.Files,
-			}
-			componentsMap[comp.Name] = compData
-		}
-
-		domainsMap[domain.Name] = map[string]interface{}{
-			"description": domain.Description,
-			"components":  componentsMap,
-		}
-	}
-	system["domains"] = domainsMap
-
-	// Build flows
-	if len(flows) > 0 {
-		flowsMap := discover.ConvertToYAMLFlows(flows, domains)
-		system["flows"] = flowsMap
-	}
-
-	// Marshal to YAML
-	data, err := yaml.Marshal(system)
+func getCurrentBranch(rootPath string) (string, error) {
+	// Read .git/HEAD
+	headPath := filepath.Join(rootPath, ".git", "HEAD")
+	content, err := os.ReadFile(headPath)
 	if err != nil {
 		return "", err
 	}
 
-	// Add header comment
-	header := `# Auto-generated by architect init
-# Review and customize as needed
+	// Parse "ref: refs/heads/main" or detached HEAD
+	ref := strings.TrimSpace(string(content))
 
-`
+	if strings.HasPrefix(ref, "ref: refs/heads/") {
+		return strings.TrimPrefix(ref, "ref: refs/heads/"), nil
+	}
 
-	return header + string(data), nil
+	// Detached HEAD, use short SHA
+	if len(ref) >= 7 {
+		return ref[:7], nil
+	}
+
+	return "unknown", nil
+}
+
+func installGitHooks(rootPath string) error {
+	hooksDir := filepath.Join(rootPath, ".git", "hooks")
+
+	hooks := map[string]string{
+		"post-commit": `#!/bin/sh
+# Architect post-commit hook
+architect sync --hook post-commit
+`,
+		"post-checkout": `#!/bin/sh
+# Architect post-checkout hook
+# $1 = previous HEAD, $2 = new HEAD, $3 = flag (1=branch, 0=file)
+architect sync --hook post-checkout --from "$1" --to "$2"
+`,
+		"post-merge": `#!/bin/sh
+# Architect post-merge hook
+architect sync --hook post-merge
+`,
+	}
+
+	for name, content := range hooks {
+		hookPath := filepath.Join(hooksDir, name)
+
+		// Check if hook already exists
+		if _, err := os.Stat(hookPath); err == nil {
+			// Append to existing hook
+			existing, err := os.ReadFile(hookPath)
+			if err != nil {
+				return fmt.Errorf("failed to read existing hook %s: %w", name, err)
+			}
+
+			// Check if already contains architect
+			if strings.Contains(string(existing), "architect") {
+				continue
+			}
+
+			content = string(existing) + "\n" + content
+		}
+
+		if err := os.WriteFile(hookPath, []byte(content), 0755); err != nil {
+			return fmt.Errorf("failed to write hook %s: %w", name, err)
+		}
+	}
+
+	return nil
 }

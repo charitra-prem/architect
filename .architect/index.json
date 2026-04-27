@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "generated_at": "2026-01-30T05:11:49+01:00",
+  "files": {
+    "ai-proxy/package-lock.json": {
+      "domain": "ai-proxy",
+      "component": "architect-ai-proxy",
+      "layer": "connector"
+    },
+    "ai-proxy/package.json": {
+      "domain": "ai-proxy",
+      "component": "architect-ai-proxy",
+      "layer": "connector"
+    },
+    "ai-proxy/server.js": {
+      "domain": "ai-proxy",
+      "component": "architect-ai-proxy",
+      "layer": "connector"
+    }
+  },
+  "components": {
+    "ai-proxy/architect-ai-proxy": {
+      "files": [
+        "ai-proxy/package-lock.json",
+        "ai-proxy/package.json",
+        "ai-proxy/server.js"
+      ],
+      "layer": "connector",
+      "domain": "ai-proxy"
+    }
+  },
+  "domains": {
+    "ai-proxy": {
+      "components": [
+        "architect-ai-proxy"
+      ],
+      "file_count": 3
+    }
+  },
+  "uncovered": [
+    "internal/tui/views.go",
+    "cmd/architect/index_cmd.go",
+    "internal/claude/cache.go",
+    "internal/discover/entrypoints.go",
+    "internal/discover/layers.go",
+    "internal/discover/project.go",
+    "README.md",
+    "cmd/architect/diff.go",
+    "internal/ai/diff_analyzer.go",
+    "internal/claude/client.go",
+    "internal/tui/ai_view.go",
+    "pkg/protocol/messages.go",
+    "internal/ai/analysis.go",
+    "GEMINI.md",
+    "cmd/architect/status.go",
+    "docs/semantic-diff-plan.md",
+    "internal/git/diff.go",
+    "internal/state/state.go",
+    "internal/views/domain.go",
+    ".architect/system.yaml",
+    "SWARM_TASKS.md",
+    "cmd/architect/daemon.go",
+    "cmd/architect/init.go",
+    "internal/daemon/daemon.go",
+    "internal/graph/store.go",
+    "internal/model/system.go",
+    ".claude/settings.local.json",
+    "cmd/architect/test-ipc.go",
+    "internal/claude/prompts.go",
+    "internal/discover/components.go",
+    "internal/tui/render-diff.go",
+    "nvim/architect.nvim/README.md",
+    ".architect-example/system.yaml",
+    "cmd/architect/analyze.go",
+    "context2.md",
+    "internal/daemon/watcher.go",
+    "internal/discover/imports.go",
+    "internal/ipc/client.go",
+    "internal/tui/model.go",
+    "internal/claude/analyze.go",
+    "cmd/architect/ai.go",
+    "cmd/architect/main.go",
+    "cmd/architect/watch.go",
+    "context.md",
+    "internal/daemon/events.go",
+    "internal/index/engine.go",
+    "internal/tui/flowdiagram.go",
+    "internal/ai/client.go",
+    "internal/ai/parse.go",
+    "internal/discover/flows.go",
+    "internal/ipc/server.go"
+  ],
+  "stats": {
+    "total_files": 54,
+    "covered_files": 3,
+    "coverage_percent": 5.555555555555555
+  }
+}

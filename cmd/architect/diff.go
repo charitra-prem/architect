@@ -123,7 +123,7 @@ func renderDiff(sys *model.System, idx *index.Index, diff *git.DiffResult) {
 		changesByDomain[domain] = append(changesByDomain[domain], change)
 	}
 
-	fmt.Println("Changes by Domain:\n")
+	fmt.Println("Changes by Domain:")
 
 	for domainName, changes := range changesByDomain {
 		domainAdditions := 0

@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/chati/architect/internal/ai"
+	"github.com/chati/architect/internal/analysis"
 	"github.com/chati/architect/internal/claude"
 	"github.com/chati/architect/internal/git"
 	"github.com/chati/architect/internal/index"
@@ -26,8 +27,10 @@ const (
 	DiffView
 	MatrixView
 	FilesView
-	AIView      // AI analysis view
-	SessionView // Claude session management view
+	GraphView      // Graph topology view
+	BlastRadiusView // Impact blast radius view
+	AIView         // AI analysis view
+	SessionView    // Claude session management view
 )
 
 // DiffGrouping represents how to group changes in diff view
@@ -89,6 +92,12 @@ type Model struct {
 	matrixRow int // Current row in matrix view
 	matrixCol int // Current column in matrix view
 
+	// Graph view state
+	graphView GraphViewState
+
+	// Blast radius view state
+	blastRadiusModel *BlastRadiusModel
+
 	// Session management
 	sessionManager  *session.Manager
 	sessions        []*session.Session
@@ -123,6 +132,8 @@ type keyMap struct {
 	Diff    key.Binding
 	Matrix  key.Binding
 	Files   key.Binding
+	Graph       key.Binding
+	BlastRadius key.Binding
 }
 
 var keys = keyMap{
@@ -167,8 +178,16 @@ var keys = keyMap{
 		key.WithHelp("5/m", "matrix view"),
 	),
 	Files: key.NewBinding(
-		key.WithKeys("6"),
-		key.WithHelp("6", "files view"),
+		key.WithKeys("7"),
+		key.WithHelp("7", "files view"),
+	),
+	Graph: key.NewBinding(
+		key.WithKeys("g", "6"),
+		key.WithHelp("g/6", "graph view"),
+	),
+	BlastRadius: key.NewBinding(
+		key.WithKeys("b"),
+		key.WithHelp("b", "blast radius"),
 	),
 }
 
@@ -195,6 +214,9 @@ func NewModel(rootPath string) Model {
 	// Initialize relevance scorer for flow-based file filtering
 	relevanceScorer, _ := ai.NewRelevanceScorer(dataDir)
 
+	// Initialize blast radius model
+	blastModel := NewBlastRadiusModel(analysis.NewImpactAnalyzer(system, idx))
+
 	m := Model{
 		system:             system,
 		index:              idx,
@@ -208,6 +230,7 @@ func NewModel(rootPath string) Model {
 		relevanceScorer:    relevanceScorer,
 		keys:               keys,
 		rootPath:           rootPath,
+		blastRadiusModel:   blastModel,
 		sessionManager:     sessionMgr,
 		sessions:           sessionMgr.ListSessions(),
 	}
@@ -254,6 +277,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleSessionFormKey(msg)
 		}
 
+		// Handle blast radius view keys
+		if m.currentView == BlastRadiusView && m.blastRadiusModel != nil {
+			done, refresh := m.blastRadiusModel.HandleKey(msg.String())
+			if done {
+				// Return to previous view (diff view)
+				m.currentView = DiffView
+				return m, nil
+			}
+			if refresh && m.blastRadiusModel.Result != nil {
+				// Re-analyze with current settings
+				source := m.blastRadiusModel.Result.SourceComponent
+				if source != "" {
+					m.blastRadiusModel.SetSourceComponent(source)
+				}
+			}
+			return m, nil
+		}
+
 		switch {
 		case key.Matches(msg, m.keys.Quit):
 			return m, tea.Quit
@@ -262,6 +303,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Matrix view uses grid navigation
 			if m.currentView == MatrixView {
 				m = m.moveMatrixCursor("up")
+				return m, nil
+			}
+			// Graph view uses its own navigation
+			if m.currentView == GraphView {
+				m = m.moveGraphCursor("up")
+				return m, nil
+			}
+			// Blast radius view has its own navigation
+			if m.currentView == BlastRadiusView && m.blastRadiusModel != nil {
+				m.blastRadiusModel.MoveCursor(-1)
 				return m, nil
 			}
 			// Session view uses its own navigation
@@ -288,6 +339,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m = m.moveMatrixCursor("down")
 				return m, nil
 			}
+			// Graph view uses its own navigation
+			if m.currentView == GraphView {
+				m = m.moveGraphCursor("down")
+				return m, nil
+			}
+			// Blast radius view has its own navigation
+			if m.currentView == BlastRadiusView && m.blastRadiusModel != nil {
+				m.blastRadiusModel.MoveCursor(1)
+				return m, nil
+			}
 			// Session view uses its own navigation
 			if m.currentView == SessionView {
 				m = m.moveSessionCursor("down")
@@ -310,12 +371,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m = m.moveMatrixCursor("left")
 				return m, nil
 			}
+			if m.currentView == GraphView {
+				m = m.moveGraphCursor("left")
+				return m, nil
+			}
 			return m, nil
 
 		case msg.String() == "right" || msg.String() == "l":
 			// In matrix view, l is for left/right navigation
 			if m.currentView == MatrixView {
 				m = m.moveMatrixCursor("right")
+				return m, nil
+			}
+			// In graph view, l is for left/right navigation
+			if m.currentView == GraphView {
+				m = m.moveGraphCursor("right")
 				return m, nil
 			}
 			// In diff view, l switches grouping
@@ -395,6 +465,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 
+		case msg.String() == "+":
+			// Zoom in for graph view
+			if m.currentView == GraphView {
+				m.zoomGraph(true)
+				return m, nil
+			}
+			return m, nil
+
+		case msg.String() == "-":
+			// Zoom out for graph view
+			if m.currentView == GraphView {
+				m.zoomGraph(false)
+				return m, nil
+			}
+			return m, nil
+
 		case msg.String() == "s":
 			// Toggle semantic analysis vs raw diff (only in DiffView)
 			if m.currentView == DiffView {
@@ -439,6 +525,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m = m.rebuildLineMapForCurrentView(true)
 			return m, nil
 
+		case msg.String() == "6":
+			m.currentView = GraphView
+			m.initGraphView()
+			return m, nil
+
 		case key.Matches(msg, m.keys.Diff):
 			m.currentView = DiffView
 			m.diffGrouping = DiffByDomain // Default to domain grouping
@@ -456,6 +547,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, m.keys.Files):
 			m.currentView = FilesView
 			m = m.rebuildLineMapForCurrentView(true)
+			return m, nil
+
+		case key.Matches(msg, m.keys.Graph):
+			m.currentView = GraphView
+			m.initGraphView()
+			return m, nil
+
+		case key.Matches(msg, m.keys.BlastRadius):
+			// Show blast radius for selected component
+			comp := m.getSelectedComponent()
+			if comp != "" && m.blastRadiusModel != nil {
+				m.blastRadiusModel.SetSourceComponent(comp)
+			}
+			m.currentView = BlastRadiusView
 			return m, nil
 
 		case msg.String() == "A": // Shift+A for AI view
@@ -635,6 +740,10 @@ func (m Model) View() string {
 		return renderSessionView(m)
 	case FilesView:
 		return "Files View - Coming Soon"
+	case GraphView:
+		return renderGraphView(m)
+	case BlastRadiusView:
+		return m.renderBlastRadiusView()
 	default:
 		return "Unknown View"
 	}
@@ -1001,4 +1110,47 @@ func runAIAnalysisCmd(diff *git.DiffResult, system *model.System) tea.Cmd {
 		analysis := RunAIAnalysis(diff, system)
 		return aiAnalysisDoneMsg{analysis: analysis}
 	}
+}
+
+// getSelectedComponent returns the currently selected component based on cursor position
+func (m Model) getSelectedComponent() string {
+	if m.cursor >= len(m.lineMap) {
+		return ""
+	}
+
+	item := m.lineMap[m.cursor]
+
+	// If component is directly selected
+	if item.Type == "component" && item.Component != "" {
+		return item.Domain + "/" + item.Component
+	}
+
+	// If a file is selected, find its component
+	if item.Type == "file" && item.File != "" {
+		if m.index != nil {
+			if fileInfo, ok := m.index.Files[item.File]; ok {
+				return fileInfo.Domain + "/" + fileInfo.Component
+			}
+		}
+	}
+
+	// Try to find component from domain entry
+	if item.Type == "domain" && item.Domain != "" {
+		// Return first component in domain
+		if domain, ok := m.system.Domains[item.Domain]; ok {
+			for compName := range domain.Components {
+				return item.Domain + "/" + compName
+			}
+		}
+	}
+
+	return ""
+}
+
+// renderBlastRadiusView renders the blast radius view
+func (m Model) renderBlastRadiusView() string {
+	if m.blastRadiusModel == nil {
+		return "Blast radius analysis not initialized"
+	}
+	return m.blastRadiusModel.Render(m.width, m.height)
 }

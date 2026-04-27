@@ -1,0 +1,41 @@
+name: morphik-architect
+services:
+  - name: morphik
+    type: docker
+    dockerfilePath: Dockerfile
+    buildCommand: docker build -t morphik .
+    startCommand: docker run -p 8000:8000 morphik
+    env:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: morphik-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generate: true
+      - key: LOCAL_URI_PASSWORD
+        generate: true
+      - key: bypass_auth_mode
+        value: "false"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PORT
+        value: "8000"
+    resources:
+      cpu: 0.5
+      memory: 512
+      storage: 2
+
+  - name: morphik-ui
+    type: docker
+    dockerfilePath: ui/Dockerfile
+    env:
+      - key: MORPHIK_API_URL
+        value: "https://${{ morphik.RAILWAY_PUBLIC_DOMAIN }}"
+    resources:
+      cpu: 0.25
+      memory: 256
+
+databases:
+  - name: morphik-db
+    type: postgresql
+    version: "14"

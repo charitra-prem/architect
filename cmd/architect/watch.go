@@ -13,16 +13,41 @@ import (
 
 var watchCmd = &cobra.Command{
 	Use:   "watch",
-	Short: "Watch system diff in real-time",
+	Short: "Launch interactive TUI for codebase analysis",
+	Long: `Launch the interactive TUI for searching and analyzing your codebase.
+
+The TUI provides:
+  - Symbol search with full-text search
+  - Multiple analysis modes (Symbol, Diff, Arch, Impact)
+  - Automatic indexing on startup
+  - Query history
+
+Key bindings:
+  tab         Cycle through modes
+  enter       Submit query
+  ↑/↓         Navigate history
+  ctrl+r      Re-index codebase
+  q/esc       Quit`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cwd, _ := os.Getwd()
 
-		if _, err := os.Stat(filepath.Join(cwd, ".architect", "system.yaml")); os.IsNotExist(err) {
-			log.Fatal(".architect/system.yaml not found. Run 'architect init' first")
+		// Check for initialization
+		dbPath := filepath.Join(cwd, ".architect", "symbols.db")
+		if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+			log.Fatal("architect not initialized. Run 'architect init' first")
 		}
 
-		// Try daemon first, fall back to standalone
-		m := tui.NewModel(cwd)
+		// Get current branch
+		branch, err := getCurrentBranch(cwd)
+		if err != nil {
+			log.Fatalf("failed to get current branch: %v", err)
+		}
+
+		// Create TUI model
+		m, err := tui.NewSearchModel(cwd, branch)
+		if err != nil {
+			log.Fatalf("failed to create TUI: %v", err)
+		}
 
 		p := tea.NewProgram(m, tea.WithAltScreen())
 		if _, err := p.Run(); err != nil {

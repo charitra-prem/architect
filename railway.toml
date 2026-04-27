@@ -1,0 +1,19 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "dockerfile"
+
+[deploy]
+startCommand = "python start_server.py"
+healthcheckPath = "/health"
+healthcheckTimeout = 300
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+
+[deploy.envs]
+DATABASE_URL = "${{Postgres.DATABASE_URL}}"
+REDIS_URL = "${{Redis.REDIS_URL}}"
+JWT_SECRET_KEY = "${{JWT_SECRET_KEY}}"
+LOCAL_URI_PASSWORD = "${{LOCAL_URI_PASSWORD}}"
+bypass_auth_mode = "${{bypass_auth_mode}}"
+HOST = "0.0.0.0"
+PORT = "8000"

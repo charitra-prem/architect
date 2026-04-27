@@ -1,0 +1,14 @@
+# Nixpacks configuration for Railway deployment
+# This tells Railway how to build Morphik
+
+[phases.setup]
+nixPkgs = ["python312", "postgresql", "redis"]
+
+[phases.build]
+cmds = [
+  "pip install -r requirements.txt",
+  "pip install -e ."
+]
+
+[start]
+cmd = "python start_server.py"
